@@ -1,3 +1,5 @@
+using System.Data;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using MinisterDiary.Api.Data;
@@ -7,240 +9,167 @@ using MinisterDiary.Api.Models;
 namespace MinisterDiary.Api.Controllers;
 
 [ApiController]
-[Route("api/[controller]")]
-public class AdminController : ControllerBase
+[Authorize(Roles = "Admin")]
+[Route("api/admin")]
+public partial class AdminController(AppDbContext db) : DiaryApiController(db)
 {
-    private readonly AppDbContext _context;
-
-    public AdminController(AppDbContext context)
-    {
-        _context = context;
-    }
-
-    // G1: GET /api/admin/dashboard - System Overview 2x2 Stat Cards
     [HttpGet("dashboard")]
+    [HttpGet("/api/dashboard/admin")]
     public async Task<IActionResult> GetDashboard()
     {
-        var totalUsers = await _context.Users.CountAsync();
-        var activeUsers = await _context.Users.Where(u => u.IsActive).CountAsync();
-        var inactiveUsers = await _context.Users.Where(u => !u.IsActive).CountAsync();
-        var activeDiaries = await _context.Diaries.Where(d => d.Status == "Active").CountAsync();
-
-        return Ok(new
-        {
-            totalUsers,
-            active = activeUsers,
-            inactive = inactiveUsers,
-            diary = activeDiaries
-        });
+        var totalUsers = await Db.Users.CountAsync();
+        var activeUsers = await Db.Users.CountAsync(u => u.IsActive);
+        var inactiveUsers = totalUsers - activeUsers;
+        var activeDiaries = await Db.Diaries.CountAsync(d => d.Status == "Active");
+        return Ok(new { totalUsers, activeUsers, inactiveUsers, activeDiaries,
+            active = activeUsers, inactive = inactiveUsers, diary = activeDiaries });
     }
 
-    // G2: GET /api/admin/users - List users with status & role filters
     [HttpGet("users")]
-    public async Task<IActionResult> GetUsers([FromQuery] string? status, [FromQuery] string? role, [FromQuery] string? search)
+    public async Task<IActionResult> GetUsers(string? status, string? role, string? search)
     {
-        var query = _context.Users.AsQueryable();
-
-        if (!string.IsNullOrEmpty(status) && status != "All")
+        var query = Db.Users.AsQueryable();
+        if (status is "Active" or "Inactive") query = query.Where(u => u.IsActive == (status == "Active"));
+        if (!string.IsNullOrWhiteSpace(role) && role != "All roles") query = query.Where(u => u.Role == role);
+        if (!string.IsNullOrWhiteSpace(search))
         {
-            bool isActive = status == "Active";
-            query = query.Where(u => u.IsActive == isActive);
+            var value = search.Trim();
+            query = query.Where(u => u.FullName.Contains(value) || u.Email.Contains(value));
         }
-
-        if (!string.IsNullOrEmpty(role) && role != "All roles")
+        return Ok(await query.OrderBy(u => u.FullName).Select(u => new
         {
-            query = query.Where(u => u.Role == role);
-        }
-
-        if (!string.IsNullOrEmpty(search))
-        {
-            var s = search.ToLower().Trim();
-            query = query.Where(u => u.FullName.ToLower().Contains(s) || u.Email.ToLower().Contains(s));
-        }
-
-        var users = await query
-            .OrderBy(u => u.FullName)
-            .Select(u => new
-            {
-                id = u.Id,
-                initials = u.Initials,
-                name = u.FullName,
-                roleAndEmail = $"{u.Role} · {u.Email}",
-                status = u.IsActive ? "Active" : "Inactive",
-                role = u.Role,
-                email = u.Email
-            })
-            .ToListAsync();
-
-        return Ok(users);
+            u.Id, u.FullName, u.Initials, u.Role, u.Email, u.IsActive,
+            name = u.FullName, roleAndEmail = u.Role + " · " + u.Email,
+            status = u.IsActive ? "Active" : "Inactive"
+        }).ToListAsync());
     }
 
-    // G3: POST /api/admin/users - Add new user
-    [HttpPost("users")]
-    public async Task<IActionResult> AddUser([FromBody] CreateUserDto dto)
-    {
-        if (await _context.Users.AnyAsync(u => u.Email.ToLower() == dto.Email.ToLower()))
-            return BadRequest(new { message = "User with this email already exists." });
+    private static bool ValidUser(string name, string email, string role) =>
+        !string.IsNullOrWhiteSpace(name) && email.Contains('@') &&
+        role is "Admin" or "Minister" or "PA" or "Secretariat" or "PM";
 
+    [HttpPost("users")]
+    public async Task<IActionResult> AddUser(CreateUserDto input)
+    {
+        if (!ValidUser(input.FullName, input.Email, input.Role))
+            return BadRequest(new { message = "Enter a name, email and valid role." });
+
+        var email = input.Email.Trim().ToLowerInvariant();
+        await using var tx = await Db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
+        if (await Db.Users.AnyAsync(u => u.Email == email)) return Conflict(new { message = "Email already exists." });
+        var password = string.IsNullOrWhiteSpace(input.Password) ? TemporaryPassword() : input.Password;
+        if (password.Length < 8) return BadRequest(new { message = "Use at least eight password characters." });
         var user = new User
         {
-            FullName = dto.FullName,
-            Initials = string.IsNullOrWhiteSpace(dto.Initials) ? dto.FullName.Substring(0, 2).ToUpper() : dto.Initials,
-            Email = dto.Email.Trim().ToLower(),
-            PasswordHash = BCrypt.Net.BCrypt.HashPassword(dto.Password),
-            Role = dto.Role,
-            Designation = dto.Designation,
-            Portfolio = dto.Portfolio,
-            IsActive = true
+            FullName = input.FullName.Trim(), Initials = string.IsNullOrWhiteSpace(input.Initials)
+                ? Initials(input.FullName) : input.Initials,
+            Email = email, Role = input.Role, IsActive = input.IsActive ?? true,
+            PasswordHash = BCrypt.Net.BCrypt.HashPassword(password), MustChangePassword = true,
+            Designation = input.Designation, Portfolio = input.Portfolio
         };
+        Db.Users.Add(user);
+        await Db.SaveChangesAsync();
 
-        _context.Users.Add(user);
-
-        // Audit log
-        _context.AuditLogs.Add(new AuditLog
-        {
-            Action = "Account created",
-            Category = "User",
-            Description = $"Admin created new {user.Role} account for {user.FullName}",
-            SubjectName = user.FullName,
-            SubjectRole = user.Role,
-            ByUserId = 1,
-            ByName = "System Administrator"
-        });
-
-        await _context.SaveChangesAsync();
-        return Ok(new { message = "User account created successfully.", userId = user.Id });
+        if (input.AssignedMinisterId.HasValue && !await AssignUser(user, input.AssignedMinisterId.Value))
+            return Conflict(new { message = "The selected diary cannot accept this assignment." });
+        Audit("Account created", "User", user.FullName, email, subject: user);
+        await Db.SaveChangesAsync();
+        await tx.CommitAsync();
+        return Ok(new { id = user.Id, userId = user.Id, temporaryPassword = password });
     }
 
-    // G4: PUT /api/admin/users/{id} - Edit user
-    [HttpPut("users/{id}")]
-    public async Task<IActionResult> UpdateUser(int id, [FromBody] UpdateUserDto dto)
+    [HttpPut("users/{id:int}")]
+    public async Task<IActionResult> UpdateUser(int id, UpdateUserDto input)
     {
-        var user = await _context.Users.FindAsync(id);
-        if (user == null)
-            return NotFound(new { message = "User not found." });
+        if (!ValidUser(input.FullName, input.Email, input.Role))
+            return BadRequest(new { message = "Enter a name, email and valid role." });
+        var email = input.Email.Trim().ToLowerInvariant();
+        await using var tx = await Db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
+        var user = await Db.Users.FindAsync(id);
+        if (user == null) return NotFound();
+        if (id == UserId && (input.Role != "Admin" || input.IsActive == false)) return Forbid();
+        if (await Db.Users.AnyAsync(u => u.Email == email && u.Id != id)) return Conflict(new { message = "Email already exists." });
 
-        user.FullName = dto.FullName;
-        user.Email = dto.Email.Trim().ToLower();
-        user.Role = dto.Role;
-        user.Designation = dto.Designation;
-        user.Portfolio = dto.Portfolio;
-
-        await _context.SaveChangesAsync();
-        return Ok(new { message = "User updated successfully." });
+        var previousRole = user.Role;
+        var previousDesignation = user.Designation;
+        if (previousRole != input.Role &&
+            await Db.Diaries.AnyAsync(d => d.Status == "Active" && (d.MinisterId == id || d.PaId == id ||
+                d.StaffMembers.Any(s => s.UserId == id))))
+            return Conflict(new { message = "Remove active diary assignments before changing this role." });
+        user.FullName = input.FullName.Trim();
+        user.Initials = Initials(user.FullName);
+        user.Email = email;
+        user.Role = input.Role;
+        user.Designation = input.Designation;
+        user.Portfolio = input.Portfolio;
+        if (input.IsActive.HasValue) user.IsActive = input.IsActive.Value;
+        if (input.AssignedMinisterId.HasValue && !await AssignUser(user, input.AssignedMinisterId.Value))
+            return Conflict(new { message = "The selected diary cannot accept this assignment." });
+        var roleChanged = previousRole != user.Role || previousDesignation != user.Designation;
+        Audit(roleChanged ? "Role changed" : "Account updated", "User", user.FullName, email,
+            $"{previousRole} {previousDesignation}", $"{user.Role} {user.Designation}", user);
+        await Db.SaveChangesAsync();
+        await tx.CommitAsync();
+        return await GetUser(id);
     }
 
-    // G5: PUT /api/admin/users/{id}/status - Toggle activate / deactivate
-    [HttpPut("users/{id}/status")]
-    public async Task<IActionResult> ToggleUserStatus(int id)
+    private async Task<bool> AssignUser(User user, int ministerId)
     {
-        var user = await _context.Users.FindAsync(id);
-        if (user == null)
-            return NotFound(new { message = "User not found." });
-
-        user.IsActive = !user.IsActive;
-
-        _context.AuditLogs.Add(new AuditLog
+        if (user.Role is not ("PA" or "Secretariat") || !user.IsActive) return false;
+        var diary = await Db.Diaries.Include(d => d.StaffMembers).SingleOrDefaultAsync(d =>
+            d.MinisterId == ministerId && d.Status == "Active");
+        if (diary == null) return false;
+        if (user.Role == "PA")
         {
-            Action = user.IsActive ? "Account activated" : "Account deactivated",
-            Category = "User",
-            Description = $"User {user.FullName} was {(user.IsActive ? "activated" : "deactivated")}.",
-            SubjectName = user.FullName,
-            SubjectRole = user.Role,
-            ByUserId = 1,
-            ByName = "System Administrator"
-        });
-
-        await _context.SaveChangesAsync();
-        return Ok(new { message = $"User status changed to {(user.IsActive ? "Active" : "Inactive")}." });
-    }
-
-    // G6: POST /api/admin/changeover - Minister Changeover
-    [HttpPost("changeover")]
-    public async Task<IActionResult> MinisterChangeover([FromBody] MinisterChangeoverDto dto)
-    {
-        var oldDiary = await _context.Diaries.FirstOrDefaultAsync(d => d.MinisterId == dto.OutgoingMinisterId && d.Status == "Active");
-        if (oldDiary == null)
-            return NotFound(new { message = "Active diary not found for outgoing minister." });
-
-        // 1. Mark old diary as ReadOnly
-        oldDiary.Status = "ReadOnly";
-        oldDiary.EndDate = dto.TransitionDate;
-
-        // 2. Create Changeover record
-        var changeover = new MinisterChangeover
-        {
-            OutgoingMinisterId = dto.OutgoingMinisterId,
-            IncomingMinisterId = dto.IncomingMinisterId,
-            EndDate = dto.TransitionDate,
-            StartDate = dto.TransitionDate,
-            Reason = dto.Reason,
-            Status = "Completed"
-        };
-        _context.MinisterChangeovers.Add(changeover);
-        await _context.SaveChangesAsync();
-
-        // 3. Create new diary for incoming minister
-        var newDiary = new Diary
-        {
-            MinisterId = dto.IncomingMinisterId,
-            PaId = oldDiary.PaId,
-            Status = "Active",
-            StartDate = dto.TransitionDate
-        };
-        _context.Diaries.Add(newDiary);
-        await _context.SaveChangesAsync();
-
-        // 4. Transfer future scheduled meetings to new diary
-        var upcomingMeetings = await _context.Meetings
-            .Where(m => m.DiaryId == oldDiary.Id && m.Date >= dto.TransitionDate && m.Status != "Cancelled")
-            .ToListAsync();
-
-        foreach (var m in upcomingMeetings)
-        {
-            m.DiaryId = newDiary.Id;
-            m.Source = "Transferred";
-            m.InheritedStatus = "Pending";
-            m.ChangeoverId = changeover.Id;
+            if (diary.PaId.HasValue && diary.PaId != user.Id) return false;
+            if (await Db.Diaries.AnyAsync(d => d.PaId == user.Id && d.Status == "Active" && d.Id != diary.Id))
+                return false;
+            diary.PaId = user.Id;
         }
-
-        // 5. Audit log
-        _context.AuditLogs.Add(new AuditLog
+        else if (!diary.StaffMembers.Any(s => s.UserId == user.Id))
         {
-            Action = "Minister changeover completed",
-            Category = "Changeover",
-            Description = $"Transferred {upcomingMeetings.Count} meetings from minister {dto.OutgoingMinisterId} to {dto.IncomingMinisterId}",
-            ByUserId = 1,
-            ByName = "System Administrator"
-        });
-
-        await _context.SaveChangesAsync();
-        return Ok(new
-        {
-            message = "Minister changeover completed successfully.",
-            transferredMeetingsCount = upcomingMeetings.Count,
-            newDiaryId = newDiary.Id
-        });
+            diary.StaffMembers.Add(new DiaryStaff { UserId = user.Id });
+        }
+        return true;
     }
 
-    // G7: GET /api/admin/audit-logs - View security audit logs
-    [HttpGet("audit-logs")]
-    public async Task<IActionResult> GetAuditLogs()
-    {
-        var logs = await _context.AuditLogs
-            .OrderByDescending(a => a.CreatedAt)
-            .Take(50)
-            .Select(a => new
-            {
-                id = a.Id,
-                action = a.Action,
-                category = a.Category,
-                description = a.Description,
-                byName = a.ByName,
-                createdAt = a.CreatedAt.ToString("yyyy-MM-dd HH:mm")
-            })
-            .ToListAsync();
+    public record UserStatusInput(bool? IsActive);
 
-        return Ok(logs);
+    [HttpPut("users/{id:int}/status")]
+    public async Task<IActionResult> UserStatus(int id, UserStatusInput input)
+    {
+        var user = await Db.Users.FindAsync(id);
+        if (user == null) return NotFound();
+        var active = input.IsActive ?? !user.IsActive;
+        if (id == UserId && !active) return Forbid();
+        user.IsActive = active;
+        Audit(active ? "Account activated" : "Account deactivated", "User", user.FullName, user.Email, subject: user);
+        await Db.SaveChangesAsync();
+        return Ok(new { user.IsActive });
+    }
+
+    [HttpPost("changeover")]
+    public Task<IActionResult> LegacyChangeover(MinisterChangeoverDto input) =>
+        StartChangeover(new OutgoingInput(input.OutgoingMinisterId, input.TransitionDate, input.Reason));
+
+    [HttpGet("audit-logs")]
+    [HttpGet("audit")]
+    public async Task<IActionResult> AuditList(string? search, string? category, int page = 1)
+    {
+        var query = Db.AuditLogs.AsQueryable();
+        if (!string.IsNullOrWhiteSpace(category) && category != "All") query = query.Where(a => a.Category == category);
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var text = search.Trim();
+            query = query.Where(a => a.Action.Contains(text) || a.Description.Contains(text) ||
+                a.SubjectName.Contains(text) || (a.AffectedRecord != null && a.AffectedRecord.Contains(text)));
+        }
+        return Ok(await query.OrderByDescending(a => a.CreatedAt).ThenByDescending(a => a.Id)
+            .Skip((Math.Clamp(page, 1, 100000) - 1) * 50).Take(50).Select(a => new
+            {
+                a.Id, a.Action, a.Category, a.Description, a.ByName, a.CreatedAt, a.SubjectName,
+                a.SubjectRole, role = a.SubjectRole, record = a.AffectedRecord, a.OldValue, a.NewValue,
+                a.Device, a.IpAddress
+            }).ToListAsync());
     }
 }

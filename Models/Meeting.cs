@@ -2,6 +2,8 @@ namespace MinisterDiary.Api.Models;
 
 public class Meeting
 {
+    public int? OverriddenByCabinetId { get; set; }
+    public string? StatusBeforeCabinet { get; set; }
     public int Id { get; set; }
     public int DiaryId { get; set; }
     public int? FreeSlotId { get; set; }

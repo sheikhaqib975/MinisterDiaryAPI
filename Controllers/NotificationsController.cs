@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using MinisterDiary.Api.Data;
@@ -5,88 +6,41 @@ using MinisterDiary.Api.Data;
 namespace MinisterDiary.Api.Controllers;
 
 [ApiController]
-[Route("api/[controller]")]
-public class NotificationsController : ControllerBase
+[Authorize]
+[Route("api/notifications")]
+public class NotificationsController(AppDbContext db) : DiaryApiController(db)
 {
-    private readonly AppDbContext _context;
-
-    public NotificationsController(AppDbContext context)
-    {
-        _context = context;
-    }
-
-    // H1: GET /api/notifications - List user alerts/notifications with filter (All, Unread, Requests)
     [HttpGet]
-    public async Task<IActionResult> GetNotifications([FromQuery] int? userId, [FromQuery] string filter = "All")
+    public async Task<IActionResult> List(string filter = "All")
     {
-        var query = _context.Notifications.AsQueryable();
-
-        if (userId.HasValue)
-            query = query.Where(n => n.UserId == userId.Value);
-
-        if (filter == "Unread")
-            query = query.Where(n => !n.IsRead);
-        else if (filter == "Requests")
-            query = query.Where(n => n.Category == "Request");
-
-        var list = await query
-            .OrderByDescending(n => n.CreatedAt)
-            .Select(n => new
-            {
-                id = n.Id,
-                title = n.Title,
-                body = n.Message,
-                category = n.Category,
-                unread = !n.IsRead,
-                time = n.CreatedAt.ToString("MMM d, HH:mm"),
-                relatedId = n.RelatedId
-            })
-            .ToListAsync();
-
-        return Ok(list);
+        var query = Db.Notifications.Where(n => n.UserId == UserId);
+        if (filter == "Unread") query = query.Where(n => !n.IsRead);
+        if (filter == "Requests") query = query.Where(n => n.Category == "Request" || n.Category == "MinisterSchedulingRequest");
+        return Ok(await query.OrderByDescending(n => n.CreatedAt).Take(100).Select(n => new
+        {
+            n.Id, n.Title, n.Message, n.Category, n.RelatedId, n.IsRead, n.CreatedAt
+        }).ToListAsync());
     }
 
-    // H2: GET /api/notifications/unread-count - Badge count for top bar bell icon
     [HttpGet("unread-count")]
-    public async Task<IActionResult> GetUnreadCount([FromQuery] int? userId)
+    public async Task<IActionResult> UnreadCount() =>
+        Ok(new { unreadCount = await Db.Notifications.CountAsync(n => n.UserId == UserId && !n.IsRead) });
+
+    [HttpPut("{id:int}/read")]
+    public async Task<IActionResult> MarkRead(int id)
     {
-        var query = _context.Notifications.Where(n => !n.IsRead);
-        if (userId.HasValue)
-            query = query.Where(n => n.UserId == userId.Value);
-
-        var count = await query.CountAsync();
-        return Ok(new { unreadCount = count });
-    }
-
-    // H3: PUT /api/notifications/{id}/read - Mark single notification as read
-    [HttpPut("{id}/read")]
-    public async Task<IActionResult> MarkAsRead(int id)
-    {
-        var notif = await _context.Notifications.FindAsync(id);
-        if (notif == null)
-            return NotFound(new { message = "Notification not found." });
-
-        notif.IsRead = true;
-        await _context.SaveChangesAsync();
-
+        var record = await Db.Notifications.SingleOrDefaultAsync(n => n.Id == id && n.UserId == UserId);
+        if (record == null) return NotFound();
+        record.IsRead = true;
+        await Db.SaveChangesAsync();
         return Ok(new { message = "Notification marked as read." });
     }
 
-    // H4: PUT /api/notifications/read-all - Mark all notifications as read
     [HttpPut("read-all")]
-    public async Task<IActionResult> MarkAllAsRead([FromQuery] int? userId)
+    public async Task<IActionResult> MarkAllRead()
     {
-        var query = _context.Notifications.Where(n => !n.IsRead);
-        if (userId.HasValue)
-            query = query.Where(n => n.UserId == userId.Value);
-
-        var unread = await query.ToListAsync();
-        foreach (var item in unread)
-        {
-            item.IsRead = true;
-        }
-
-        await _context.SaveChangesAsync();
-        return Ok(new { message = $"Marked {unread.Count} notification(s) as read." });
+        var updated = await Db.Notifications.Where(n => n.UserId == UserId && !n.IsRead)
+            .ExecuteUpdateAsync(update => update.SetProperty(n => n.IsRead, true));
+        return Ok(new { updated });
     }
 }

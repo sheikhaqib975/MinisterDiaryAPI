@@ -2,6 +2,7 @@ namespace MinisterDiary.Api.Models;
 
 public class DiaryStaff
 {
+    public string AccessLevel { get; set; } = "ViewOnly";
     public int Id { get; set; }
     public int DiaryId { get; set; }
     public int UserId { get; set; } // Secretariat staff member ID

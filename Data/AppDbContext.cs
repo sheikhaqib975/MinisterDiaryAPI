@@ -14,6 +14,7 @@ public class AppDbContext : DbContext
     public DbSet<Meeting> Meetings { get; set; }
     public DbSet<FreeSlot> FreeSlots { get; set; }
     public DbSet<MeetingRequest> MeetingRequests { get; set; }
+    public DbSet<MinisterSchedulingRequest> MinisterSchedulingRequests { get; set; }
     public DbSet<MinisterChangeover> MinisterChangeovers { get; set; }
     public DbSet<CabinetMeeting> CabinetMeetings { get; set; }
     public DbSet<CabinetMeetingAttendee> CabinetMeetingAttendees { get; set; }
@@ -98,6 +99,24 @@ public class AppDbContext : DbContext
             .WithMany()
             .HasForeignKey(r => r.FreeSlotId)
             .OnDelete(DeleteBehavior.Restrict);
+
+        modelBuilder.Entity<DiaryStaff>().Property(s => s.AccessLevel).HasMaxLength(32).HasDefaultValue("ViewOnly");
+        modelBuilder.Entity<Meeting>().Property(m => m.StatusBeforeCabinet).HasMaxLength(32);
+        modelBuilder.Entity<Meeting>().HasOne<CabinetMeeting>().WithMany().HasForeignKey(m => m.OverriddenByCabinetId)
+            .OnDelete(DeleteBehavior.Restrict);
+
+        var requests = modelBuilder.Entity<MinisterSchedulingRequest>();
+        requests.Property(r => r.MeetingWith).HasMaxLength(200);
+        requests.Property(r => r.NoteForPa).HasMaxLength(2000);
+        requests.Property(r => r.Status).HasMaxLength(32);
+        requests.HasOne<Diary>().WithMany().HasForeignKey(r => r.DiaryId).OnDelete(DeleteBehavior.Restrict);
+        requests.HasOne<User>().WithMany().HasForeignKey(r => r.MinisterId).OnDelete(DeleteBehavior.Restrict);
+        requests.HasOne<User>().WithMany().HasForeignKey(r => r.AssignedPaId).OnDelete(DeleteBehavior.Restrict);
+        requests.HasOne<Meeting>().WithMany().HasForeignKey(r => r.ScheduledMeetingId).OnDelete(DeleteBehavior.Restrict);
+        requests.HasOne<MeetingRequest>().WithMany().HasForeignKey(r => r.MeetingRequestId).OnDelete(DeleteBehavior.Restrict);
+        requests.HasIndex(r => new { r.AssignedPaId, r.Status, r.CreatedAt })
+            .HasDatabaseName("IX_MinisterSchedulingRequests_PaStatus");
+        requests.HasIndex(r => r.MeetingRequestId).IsUnique().HasFilter("[MeetingRequestId] IS NOT NULL");
 
         // CabinetMeetingAttendee relationships
         modelBuilder.Entity<CabinetMeetingAttendee>()

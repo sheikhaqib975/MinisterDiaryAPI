@@ -29,6 +29,7 @@ public class AddFreeSlotDto
 
 public class ScheduleMeetingDto
 {
+    public int? MinisterSchedulingRequestId { get; set; }
     public int DiaryId { get; set; }
     public int? FreeSlotId { get; set; }
     public string Title { get; set; } = string.Empty;
@@ -59,6 +60,8 @@ public class InformAttendeeDto
 // --- Inter-Minister Request DTOs ---
 public class CreateMeetingRequestDto
 {
+    public int ToDiaryId { get; set; }
+    public int? MinisterSchedulingRequestId { get; set; }
     public int TargetMinisterId { get; set; }
     public int FreeSlotId { get; set; }
     public string Purpose { get; set; } = string.Empty;
@@ -92,10 +95,12 @@ public class AcknowledgeCabinetDto
 // --- Admin DTOs ---
 public class CreateUserDto
 {
+    public int? AssignedMinisterId { get; set; }
+    public bool? IsActive { get; set; }
     public string FullName { get; set; } = string.Empty;
     public string Initials { get; set; } = string.Empty;
     public string Email { get; set; } = string.Empty;
-    public string Password { get; set; } = "Password123!";
+    public string Password { get; set; } = string.Empty;
     public string Role { get; set; } = string.Empty;
     public string? Designation { get; set; }
     public string? Portfolio { get; set; }
@@ -103,6 +108,8 @@ public class CreateUserDto
 
 public class UpdateUserDto
 {
+    public int? AssignedMinisterId { get; set; }
+    public bool? IsActive { get; set; }
     public string FullName { get; set; } = string.Empty;
     public string Email { get; set; } = string.Empty;
     public string Role { get; set; } = string.Empty;
